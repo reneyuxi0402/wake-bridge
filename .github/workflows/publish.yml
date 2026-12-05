@@ -71,7 +71,7 @@ jobs:
           const [result] = JSON.parse(readFileSync("pack-result.json", "utf8"));
           console.log(`filename=release-artifacts/${result.filename}`);
           EOF
-          shasum -a 256 release-artifacts/*.tgz > release-artifacts/SHA256SUMS
+          (cd release-artifacts && shasum -a 256 *.tgz > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
 
       - name: Publish to npm latest
         # Prerelease versions need an explicit tag; Trusted Publishing can set only this one.

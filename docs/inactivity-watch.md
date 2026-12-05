@@ -27,9 +27,14 @@ Watch 的逻辑归属键是：
 (endpoint_id, binding_generation)
 ```
 
-takeover 后旧 generation 的 activity lease、waiter 与后续 observation 全部失效。Watch 配置仍留在 channel 上，但在
-新 binding 建立且收到可信 activity baseline 前处于 `waiting_for_activity`，不能把旧 endpoint 的沉默解释为新
-session 已失活。
+takeover 后旧 generation 的 activity lease、waiter 与后续 observation 全部失效。Watch 配置仍留在 channel 上。
+原子 `registerHostSession` 重绑时，只有事务内确认旧、新 endpoint id、host kind、session ref 相同，且两边
+都支持可信 activity observer、watch 已武装并匹配旧 binding，才保留 baseline 与当前 epoch 的触发读数。
+这不会续用旧 busy lease 或旧凭证；generation 和 endpoint lease token 仍换代。
+新会话、身份不匹配、尚未武装或 observer 能力不满足时，等待新的可信 activity baseline。
+分开调用 `registerEndpoint`/`takeover` 不能原子证明覆盖前的 session 身份，仍重置 baseline。
+旧注册接口覆盖 endpoint 的 host/session 身份或 observer 能力时，会先清除关联 watch baseline，避免后续重开误继承。
+正常 host-session close 仅撤销 lease、不移除 binding/baseline；同一身份原子 reopen 仍可延续计时。
 
 没有 binding 时状态为 `waiting_for_endpoint`。Host Adapter 不具备可信 activity-observer capability 时状态为
 `unsupported`；Bridge 不用进程存在、窗口 focus、模型输出、普通 source event 或 Wake 自己的投递来猜活动。
@@ -37,6 +42,40 @@ session 已失活。
 `enabled: true` 只表示配置已启用，不等于已经 armed。`waiting_for_activity` 表示尚在等待当前 binding generation
 的可信独立活动；bind/takeover 时刻本身不是 baseline，Wake 自身也不能 arm watch。因此它不是启动存活检查或
 endpoint 失联监控：即使已配置，首次独立活动之前也不会开始 idle 计时；投递仍依赖当前可用的 endpoint。
+
+## 怎么读 status
+
+| 字段/状态 | 含义 |
+| --- | --- |
+| `enabled` | 配置开关，不是“已经开始计时” |
+| `waiting_for_endpoint` | 当前没有可用 binding/endpoint lease |
+| `unsupported` | 当前 endpoint 没有可信 activity observer |
+| `waiting_for_activity` | 当前 generation 尚无可用 baseline |
+| `watching` | 已有 baseline，尚未到 idle threshold，或 busy activity lease 仍有效 |
+| `inactive` | baseline 已超过 idle threshold 且无有效 busy lease；不是投递成功的证明 |
+| `last_nonwake_activity_at` | 独立活动 baseline；start/owner activity、settled 可更新，普通 progress 只续 busy lease |
+| `activity_lease_expires_at` | busy 的短期抑制截止，不是 baseline |
+| `sequence` / `last_triggered_at` / `fired_epoch` | 当前 epoch 的触发状态，不是终身历史；独立活动在触发后开启新 epoch 并清零 |
+| `next_due_at` | 已触发 repeat epoch 的下一次 due；未触发时可为 null，初次 due 按 baseline + idle threshold 算 |
+
+因此 `next_due_at: null, sequence: 0` 本身不表示 watch 没装上；先看 `condition_status` 和 baseline。
+`wake_*` 不重置 baseline，`wake_settled` 会把已触发 repeat 的下一次 due 延至 settled + repeat interval。
+如果 adapter 又把同一次 wake 报为普通 `activity_settled`，它会开启新 epoch，使 repeat 看起来像 once；
+这是 activity 来源分类问题，不是 repeat 的正常语义。计时也不保证取“每轮开头”：可信 settled 会刷新 baseline。
+Event/Claim 历史保留，不能用清零后的 watch 读数推断从未触发。
+
+内部 claim 返回 `origin: "inactivity_watch"`，但 `attention_list` 没有 origin 筛选参数。
+其 `source` 筛选的是关联 Event 的 source，内部事件为 `wakebridge.core`，不是 `inactivity_watch`。
+可以按 `source="wakebridge.core"` 列出再检查返回的 origin，或不传 source 后按 origin 区分。
+
+## 夜间静默与临时收工
+
+inactivity claim 会经过已有的全局 `quiet_hours` 投递门控：在配置时区的静默窗口内延期，窗口结束后恢复投递。
+它不关闭 watch，也不等于停止内部 Event/Claim 的生成；白天的其他投递也受同一全局配置影响。
+需要固定夜间免打扰时可用 `quiet_hours` 的 `timezone` 与 `windows: [{ start: "22:00", end: "08:00" }]`。
+当前没有 watch 专属的“静默到某个绝对时刻”或自动重新开启的配置。
+手动关闭再开启 watch 会清 baseline，必须重新收到可信独立活动才能开始计时，不能当作无损暂停。
+quiet hours 与 watch 都不是 daemon/host 的健康监控，不能靠夜间是否收到唤醒判断进程存活。
 
 ## 注册 contract
 

@@ -15,6 +15,30 @@ import {
 } from "../src/transport-sdk.js";
 
 describe("public event and source SDK contracts", () => {
+  it.each([false, 0, "", null, {}, []])("rejects explicit invalid occurred_at %j instead of substituting the clock", (occurred_at) => {
+    expect(() => validateWakeEventInput({
+      type: "job.completed", dedupe_key: "job:1", resource: { uri: "job://one" },
+      occurred_at: occurred_at as unknown as string,
+    })).toThrow(/occurred_at/u);
+  });
+
+  it("normalizes a supplied timestamp and declares borrowed host authorization without weakening credential constraints", () => {
+    expect(validateWakeEventInput({
+      type: "job.completed", dedupe_key: "job:1", resource: { uri: "job://one" },
+      occurred_at: "2026-08-30T08:00:00+08:00",
+    }).occurred_at).toBe("2026-08-30T00:00:00.000Z");
+    const manifest = {
+      contract_version: 1 as const, id: "fixture", version: "1.0.0", subject_ref: "fixture:owner",
+      binding_fingerprint: `sha256:${"1".repeat(64)}`, read_side_effects: "none" as const,
+      credential_custody: "host_session" as const, upstream_credential_breadth: "broad" as const,
+      upstream_credential_scopes: [], connector_capabilities: ["events.read"],
+    };
+    expect(validateSourceManifest(manifest).credential_custody).toBe("host_session");
+    expect(() => validateSourceManifest({ ...manifest, upstream_credential_breadth: "none" })).toThrow(/authorization breadth/u);
+    expect(() => validateSourceManifest({ ...manifest, credential_custody: "none" })).toThrow(/upstream credential/u);
+    expect(() => validateSourceManifest({ ...manifest, credential_custody: "connector", upstream_credential_breadth: "none", upstream_credential_scopes: ["account"] })).toThrow(/credential scopes/u);
+  });
+
   it("negotiates exact v1 contracts and fails closed on unsupported versions", () => {
     expect(validateWakeEventInput({
       schema_version: EVENT_CONTRACT_VERSION,

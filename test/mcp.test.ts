@@ -86,6 +86,14 @@ describe("Wake Bridge stdio MCP", () => {
       expect(description).toContain("waiting_for_activity requires trusted independent activity from the current binding generation");
       expect(description).toContain("binding alone is not a baseline");
       expect(description).toContain("Wake activity cannot arm the watch");
+      expect(description).toContain("Atomic host-session reopen preserves an already armed baseline only for the same endpoint, host kind and session");
+      expect(description).toContain("credentials and generation still rotate");
+      if (name === "attention_watch_status") {
+        expect(description).toContain("next_due_at=null with sequence=0 is normal before the first trigger");
+      } else {
+        expect(description).toContain("Disabling then enabling clears the baseline");
+        expect(description).toContain("Global quiet hours defer delivery, not watch materialization");
+      }
       expect(description).toContain("not startup-liveness or endpoint-disconnection monitoring");
     }
     expect(await server.handleRequest({ jsonrpc: "2.0", method: "notifications/initialized" })).toBeNull();
@@ -134,6 +142,21 @@ describe("Wake Bridge stdio MCP", () => {
     const status = await call(server, 8, "attention_status");
     expect(status.claims).toMatchObject({ dismissed: 1, consumed: 1 });
     b.close();
+  });
+
+  it("counts note code points and flags a duplicate that will never wake again", async () => {
+    const b = bridge();
+    try {
+      const server = new WakeBridgeMcpServer(b);
+      const args = { resource: "wake://note", eligible_after: "2027-01-01T00:00:00Z", note: "🌙".repeat(500) };
+      const scheduled = await call(server, 1, "attention_schedule", args);
+      expect(scheduled.claim.note).toBe(args.note);
+      const invalid = await call(server, 2, "attention_schedule", { ...args, note: args.note + "!" });
+      expect(invalid.message).toContain("500 Unicode code points");
+      await call(server, 3, "attention_dismiss", { claim_id: scheduled.claim.id });
+      const again = await call(server, 4, "attention_schedule", { ...args, note: "a different note" });
+      expect(again).toMatchObject({ duplicate: true, claim: { state: "dismissed", note: args.note }, warnings: [{ code: "duplicate_finalized_claim" }] });
+    } finally { b.close(); }
   });
 
   it("dismisses and consumes claims in bounded independent batches", async () => {

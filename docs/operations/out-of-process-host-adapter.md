@@ -138,7 +138,8 @@ Body 使用 `LOCAL_HOST_PROTOCOL_VERSION=1`：
 响应语义固定：
 
 - `202`：adapter 声明的 pipe/host 已接收；Core 只写 `transport_accepted`；
-- `408 | 425 | 429 | 5xx`：retryable；
+- `408 | 425 | 429 | 5xx`：可重试；可选 `Retry-After: N`（非负整秒，最大采用 24 小时）。省略或非整秒值用 Core 退避；不读取响应体里的 `retry_after_ms`。旧批退避期间，新到期批次可以先投，不保证 claim FIFO。
+- 确认主动放弃、且**没有**注入时，可回 `204` 并带 `WakeBridge-Outcome: not-injected`。本次 attempt 记为 `host_not_injected`，batch 进入 dead letter、不会自动重试，没有接受或消费回执。operator 可根据原因处理 claim；不替 agent dismiss。裸 204 保持普通拒绝。不要把仍排队、或注入结果未知，报告为主动放弃。
 - 其他状态：permanent rejection，最终可进入 dead letter；
 - response body 被忽略，不进入 receipt、status 或 error message。
 

@@ -1,6 +1,6 @@
 # 架构与路由
 
-状态：`0.9.0-preview.22` public contract；实际发行以同 tag 门禁与产物为准。首版 deployment topology 为单 Agent Space
+状态：`0.9.0-preview.23` public contract；实际发行以同 tag 门禁与产物为准。首版 deployment topology 为单 Agent Space
 instance；共享 service 多 Space 已延后为 post-MVP proposal。
 
 ## 1. 系统边界
@@ -221,7 +221,7 @@ Inactivity Watch 是 agent 显式登记的调度条件，不是 Bridge 自动推
 - 无 binding 时为 `waiting_for_endpoint`，无 `session_activity_observable` capability 时为 `unsupported`；
 - 达到 `idle_after` 后事务性生成内部 Event 与 Claim；`once` 每个 inactive epoch 一次，`repeat` 按 agent 显式配置
   的 cadence 继续生成幂等 sequence；
-- takeover fence 旧 observation，并等待新 binding 的 activity baseline；
+- takeover fence 旧 observation。原子 host-session open 确认是同一可信会话时保留已有 baseline，换会话或不能证明连续性时等新活动；
 - Bridge 不读取 agent 回复、self-commitment coverage 或未完成事项来判断它是否“记住了”。
 
 因此重复 watch 是普通 scheduler recurrence。是否登记、换窗后是否恢复 binding，以及 agent 的私有记忆如何恢复，

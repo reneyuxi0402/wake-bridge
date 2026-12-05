@@ -192,10 +192,14 @@ export class LocalHttpHostAdapter implements HostAdapter {
         };
       }
       const retryable = status === 408 || status === 425 || status === 429 || status >= 500;
+      const retryAfter = response.headers.get("retry-after");
+      const notInjected = status === 204 && response.headers.get("wakebridge-outcome") === "not-injected";
       return {
         accepted: false,
         retryable,
-        error_class: retryable ? "host_temporarily_unavailable" : "host_rejected",
+        ...(retryable && retryAfter !== null && /^\d+$/.test(retryAfter)
+          ? { retry_after_ms: Math.min(Number(retryAfter), 86_400) * 1000 } : {}),
+        error_class: retryable ? "host_temporarily_unavailable" : notInjected ? "host_not_injected" : "host_rejected",
         error_message: `local host returned HTTP ${status}`,
       };
     } catch (error) {

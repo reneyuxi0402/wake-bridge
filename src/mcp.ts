@@ -170,6 +170,15 @@ function asOptionalString(args: JsonObject, key: string, max = 4096): string | u
   return asString(args, key, false, max);
 }
 
+function scheduleNote(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  // JSON Schema maxLength counts Unicode code points, not UTF-16 code units.
+  if (typeof value !== "string" || !value.trim() || value.length > 1000 || [...value].length > 500) {
+    throw new BridgeError("note must be nonblank and at most 500 Unicode code points", "invalid_arguments", 400);
+  }
+  return value;
+}
+
 function asUniqueStringArray(args: JsonObject, key: string, maxItems: number, maxLength: number): string[] {
   const value = args[key];
   if (!Array.isArray(value) || value.length < 1 || value.length > maxItems) {
@@ -461,7 +470,7 @@ function toolDefinitions(): JsonObject[] {
     },
     {
       name: "attention_watch_status",
-      description: "Inspect persistent inactivity watches, current binding generation, epoch, sequence, activity baseline, and next due time. Omit attention_channel to list all watches. enabled does not mean armed: waiting_for_activity requires trusted independent activity from the current binding generation; binding alone is not a baseline, and Wake activity cannot arm the watch. This is not startup-liveness or endpoint-disconnection monitoring.",
+      description: "Inspect persistent inactivity watches, current binding generation, epoch, sequence, activity baseline, and next due time. Omit attention_channel to list all watches. enabled does not mean armed: waiting_for_activity requires trusted independent activity from the current binding generation; binding alone is not a baseline, and Wake activity cannot arm the watch. Atomic host-session reopen preserves an already armed baseline only for the same endpoint, host kind and session with trusted activity observers; credentials and generation still rotate. next_due_at=null with sequence=0 is normal before the first trigger; sequence and last_triggered_at describe the current epoch, not lifetime history. This is not startup-liveness or endpoint-disconnection monitoring.",
       inputSchema: {
         type: "object",
         properties: { attention_channel: { type: "string", minLength: 1, maxLength: 200 } },
@@ -470,7 +479,7 @@ function toolDefinitions(): JsonObject[] {
     },
     {
       name: "attention_watch_configure",
-      description: "Enable, update, or disable a persistent inactivity watch for one attention channel. mode=once triggers once per inactive epoch; mode=repeat continues at repeat_after_seconds while the inactivity condition remains true. Repeating the same configuration is idempotent. enabled does not mean armed: waiting_for_activity requires trusted independent activity from the current binding generation, supplied by the bound host; binding alone is not a baseline, and Wake activity cannot arm the watch. This is not startup-liveness or endpoint-disconnection monitoring.",
+      description: "Enable, update, or disable a persistent inactivity watch for one attention channel. mode=once triggers once per inactive epoch; mode=repeat continues at repeat_after_seconds while the inactivity condition remains true. Repeating the same configuration is idempotent. enabled does not mean armed: waiting_for_activity requires trusted independent activity from the current binding generation, supplied by the bound host; binding alone is not a baseline, and Wake activity cannot arm the watch. Atomic host-session reopen preserves an already armed baseline only for the same endpoint, host kind and session with trusted activity observers; credentials and generation still rotate. Disabling then enabling clears the baseline; there is no watch-specific mute-until option. Global quiet hours defer delivery, not watch materialization. This is not startup-liveness or endpoint-disconnection monitoring.",
       inputSchema: {
         type: "object",
         properties: {
@@ -629,7 +638,7 @@ export class WakeBridgeMcpServer {
           eligible_after: asAbsoluteTimestamp(args, "eligible_after"),
           attention_channel: asOptionalString(args, "attention_channel", 200),
           reason_code: asOptionalString(args, "reason_code", 256),
-          note: args.note === null ? null : asOptionalString(args, "note", 500),
+          note: scheduleNote(args.note),
           idempotency_key: asOptionalString(args, "idempotency_key", 500),
           defer_while_presence: asOptionalBoolean(args, "defer_while_presence"),
         });

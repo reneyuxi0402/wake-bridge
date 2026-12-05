@@ -238,7 +238,7 @@ function help(): void {
   output({
     commands: [
       "emit --source SOURCE --type TYPE --dedupe-key KEY --resource URI [--metadata JSON]",
-      "claim-schedule --resource URI --eligible-after ISO [--attention-channel CHANNEL]",
+      "claim-schedule --config PATH (or --db PATH) --resource URI --eligible-after ISO [--attention-channel CHANNEL]",
       "claim-snooze CLAIM_ID --until ISO",
       "claim-dismiss CLAIM_ID [--reason TEXT]",
       "claim-consume CLAIM_ID [--result JSON]",
@@ -291,6 +291,9 @@ async function main(): Promise<void> {
     return;
   }
   validateArgs(parsed);
+  if (parsed.command === "claim-schedule" && !instanceConfigPath(parsed.options) && !option(parsed.options, "db", process.env.WAKEBRIDGE_DB)) {
+    throw new Error("claim-schedule requires an explicit target: --config or --db (or WAKEBRIDGE_CONFIG / WAKEBRIDGE_DB)");
+  }
   if (parsed.command === "init") {
     if (Object.prototype.hasOwnProperty.call(parsed.options, "admin_token")) {
       throw new Error("init generates the owner credential; --admin-token is not accepted");

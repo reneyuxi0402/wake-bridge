@@ -2,7 +2,7 @@
 
 这里仅收录当前公开产品边界、使用方法和扩展契约。内部评审、具名部署记录、撤回实验和研发计划不属于公共仓库。
 
-本版为 `0.9.0-preview.22`，增加 Agent MCP 批量 claim/source 操作。实际发行状态以同 tag 门禁与产物为准，见 [验证口径](verification.md)。
+本版为 `0.9.0-preview.23`，增加同会话 watch 续计时、超期 agent 确认诊断与按来源设置的 connector 超时。实际发行状态以同 tag 门禁与产物为准，见 [验证口径](verification.md)。
 
 ## 开始使用
 
@@ -54,3 +54,4 @@
 - [0.9.0-preview.20 release notes](releases/0.9.0-preview.20.md)
 - [0.9.0-preview.21 release notes](releases/0.9.0-preview.21.md)
 - [0.9.0-preview.22 release notes](releases/0.9.0-preview.22.md)
+- [0.9.0-preview.23 release notes](releases/0.9.0-preview.23.md)

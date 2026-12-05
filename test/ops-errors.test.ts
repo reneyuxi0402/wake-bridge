@@ -217,7 +217,20 @@ describe("safe daemon failure surfaces", () => {
         phase: method === "tick" ? "scheduler_tick" : "scheduler_dispatch", error_class: "internal_error", error_type: "Error",
       });
       expect(JSON.stringify(warning.mock.calls)).not.toContain(PRIVATE);
-      expect((await fetch(`${origin(daemon)}/health`)).status).toBe(200);
+      const health = await fetch(`${origin(daemon)}/health`);
+      expect(health.status).toBe(200);
+      expect(await health.json()).toMatchObject({ scheduler: { interval_ms: 60_000, last_completed_at: null } });
+    } finally { await daemon.close(); bridge.close(); }
+  });
+
+  it("reports a completed background pass, not the health request time", async () => {
+    const bridge = fixtureBridge();
+    const daemon = await daemonFor(bridge, { scheduler_interval_ms: 60_000 });
+    try {
+      const health = async () => (await fetch(`${origin(daemon)}/health`)).json() as Promise<{ scheduler: { last_completed_at: string | null } }>;
+      const first = await health();
+      expect(first.scheduler.last_completed_at).toEqual(expect.any(String));
+      expect((await health()).scheduler.last_completed_at).toBe(first.scheduler.last_completed_at);
     } finally { await daemon.close(); bridge.close(); }
   });
 

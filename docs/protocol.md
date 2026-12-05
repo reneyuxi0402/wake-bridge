@@ -1,6 +1,6 @@
 # 协议与数据模型
 
-状态：`0.9.0-preview.22` public contract；实际发行以同 tag 门禁与产物为准。Event、Claim、policy、watch、binding、Batch 与 receipt 的
+状态：`0.9.0-preview.23` public contract；实际发行以同 tag 门禁与产物为准。Event、Claim、policy、watch、binding、Batch 与 receipt 的
 逻辑边界有效；首版 topology 是单 Agent Space instance。policy v1 当前面见第 5、11 节；service registry/enrollment 是
 post-MVP proposal。
 
@@ -86,6 +86,8 @@ Agent MCP 与 owner HTTP 提供 channel create/list/rename/delete；稳定 ID �
 source identity 由 ingest credential 注入；agent/space 由实例配置固定。producer 不能提交或覆盖 agent、space、
 policy、attention channel 最终值、endpoint、wake prompt、system instruction 或 receipt。请求成功表示 WakeEvent 已
 可靠持久化；不表示已经匹配 policy、创建 batch 或唤醒 agent。
+
+`occurred_at` 可省略，由接收时钟补全；显式提供时必须是带 `Z` 或 numeric offset 的 RFC3339 字符串。`null`、空字符串、布尔值与数字等非法值会拒绝，不会悄悄替换为接收时刻。
 
 来源 emit 的隐式目标达到 channel 额度时，仍持久化事件为 suppressed，reason 为 `channel_limit_reached`，不创建 channel/claim，
 允许 source cursor 继续；目标已删同理为 `channel_deleted`。这不改变显式 create/schedule/watch/host 注册的
@@ -215,7 +217,7 @@ received → matched → open_batch → batched → consumed
 }
 ```
 
-`connector_ref` 指向 Agent Space 中安装的 Source Connector，而不是 provider secret。`subject_ref` 是 agent 明确确认的非敏感 principal 标签；`binding_fingerprint` 是 connector 内部由当前上游 endpoint/config 计算的 SHA-256 fence。Provider credential 由 connector 自己保管；外部服务无需为了 Wake Bridge 增加专用接口或 scope。`credential_custody`、上游 credential 的真实 breadth/scopes 与 connector 暴露能力必须分开记录：一个使用 broad token 的 connector 可以只暴露 `notifications.read`，但不能把上游 token 谎报成 read-only。`read_side_effects` 必须是 `none | marks_read | consumes | unknown` 之一，并由 adapter conformance test 验证，不能只靠作者声明。
+`connector_ref` 指向 Agent Space 中安装的 Source Connector，而不是 provider secret。`subject_ref` 是 agent 明确确认的非敏感 principal 标签；`binding_fingerprint` 是 connector 内部由当前上游 endpoint/config 计算的 SHA-256 fence。Provider credential 通常由 connector 自己保管；若 connector 借用宿主已登录的授权会话，由宿主保管凭据并通过宿主接口使用，应声明 `credential_custody: "host_session"`，而不是 `none`。此档的上游授权 breadth 不得为 `none`，不知道范围时写 `unknown`；凭据仍不进入 Wake Bridge，此声明也不授予访问宿主的权限。外部服务无需为了 Wake Bridge 增加专用接口或 scope。`credential_custody`、上游 credential 的真实 breadth/scopes 与 connector 暴露能力必须分开记录：一个使用 broad token 的 connector 可以只暴露 `notifications.read`，但不能把上游 token 谎报成 read-only。`read_side_effects` 必须是 `none | marks_read | consumes | unknown` 之一，并由 adapter conformance test 验证，不能只靠作者声明。
 
 ## 5. Policy
 
@@ -361,10 +363,8 @@ Agent 可以在自己的 space 中显式登记一个 channel-scoped inactivity c
   `origin=inactivity_watch` Claim，并走普通 policy gates、batch 与 dispatch；
 - 没有 binding 时为 `waiting_for_endpoint`；Host Adapter 不具备 `session_activity_observable` capability 时为
   `unsupported`，不得从窗口 focus、进程存在、模型输出、source event 或单纯沉默补猜；
-- takeover fence 旧 generation；watch 等待新 binding 的可信 activity baseline，不把旧 endpoint 的 idle time
-  继承给新 session；
-- 真实 activity 关闭当前 epoch并重新计时。Wake start/settled、Claim ack/consume/dismiss 与 delivery retry 不能
-  续 activity lease；
+- takeover fence 旧 generation；仅当原子 host-session open 确认相同 endpoint、host、session 和可信 observer 时延续已建立的计时；新会话绝不继承旧计时，旧凭据和 busy lease 也不延续；
+- 独立活动可以建立或刷新非唤醒计时起点。可信的 wake start/progress/settled 只管理当前回合的忙碌租约或下次重复的时间，不建立非唤醒起点；Claim ack/consume/dismiss 与 delivery retry 也不算活动；
 - watch activity 可以是可信 host 观察到的用户交互或 `cause=independent` 的 session turn；Foreground Presence
   仍只接受真实用户 active edge，二者不是同一 lease；
 - repeat 受公开最小 interval、per-space fairness 与 service rate limit 约束，但不以 self-commitment coverage、
@@ -536,7 +536,7 @@ interface SourceAdapterManifest {
   subject_ref: string;
   binding_fingerprint: `sha256:${string}`;
   read_side_effects: "none" | "marks_read" | "consumes" | "unknown";
-  credential_custody: "none" | "connector" | "wake_bridge_process";
+  credential_custody: "none" | "connector" | "host_session" | "wake_bridge_process";
   upstream_credential_breadth: "none" | "read_only" | "broad" | "unknown";
   upstream_credential_scopes: string[];
   connector_capabilities: string[];
@@ -687,7 +687,8 @@ needs_attention (ack_timeout only)
 （转换原因 `all_claims_finalized_reconciled`，`last_error` 保留 `ack_timeout`）。它至少在 `needs_attention` 停留一轮，已配置的
 incident 照常产生；只要还有一条可能再次投递的 Claim，本项异常就保持打开。
 
-可选的 `incident_attention_channel`（或 `WAKEBRIDGE_INCIDENT_ATTENTION_CHANNEL`）会把新发生的 `ack_timeout` 与 source
+宿主已证明注入但 agent 未确认时，超期的未完成批次保留 `seen`，在 operator status 的 `queue.overdue_agent_acks` 单列，不自动重发。
+可选的 `incident_attention_channel`（或 `WAKEBRIDGE_INCIDENT_ATTENTION_CHANNEL`）会把这类 `agent_ack_timeout`、新发生的 `ack_timeout` 与 source
 `needs_attention` 投影成去重的 `wakebridge.core/core.incident` Event + Claim。默认关闭。Core incident 自身的确认超时不再生成
 incident，防止递归；相同 source error episode 以 source、error class、checkpoint revision 与最近成功时间去重。
 

@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { RELEASE_VERSION } from "./version.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { WakeBridge, BridgeError, ChannelInUseError } from "./core.js";
 import type { BridgeConfig, JsonValue, SourceConnectorConfig, SourceSupervisorStatus } from "./types.js";
@@ -232,6 +233,8 @@ export async function startDaemon(config: BridgeConfig, options: DaemonOptions =
     throw new BridgeError("embedded bridge identity or owner credential does not match daemon config", "daemon_bridge_mismatch", 400);
   }
   const sourceSupervisor = new SourceSupervisor(bridge, options.source_connectors ?? [], options.source_environment, options.source_fetch);
+  const schedulerInterval = options.scheduler_interval_ms ?? 1_000;
+  let lastSchedulerPassAt: string | null = null;
   const server = createServer(async (request, response) => {
     try {
       const method = request.method || "GET";
@@ -430,6 +433,8 @@ export async function startDaemon(config: BridgeConfig, options: DaemonOptions =
           instance_id: bridge.config.instance_id,
           owner_id: bridge.config.owner_id,
           now: bridge.nowIso(),
+          package_version: RELEASE_VERSION,
+          scheduler: { interval_ms: schedulerInterval, last_completed_at: lastSchedulerPassAt },
           host_adapters: adapterRegistry.list(),
         });
         return;
@@ -648,7 +653,6 @@ export async function startDaemon(config: BridgeConfig, options: DaemonOptions =
     throw error;
   }
   sourceSupervisor.start();
-  const schedulerInterval = options.scheduler_interval_ms ?? 1_000;
   let schedulerTimer: NodeJS.Timeout | undefined;
   let schedulerPromise: Promise<void> | undefined;
   const triggerScheduler = () => {
@@ -662,6 +666,7 @@ export async function startDaemon(config: BridgeConfig, options: DaemonOptions =
       bridge.tick();
       phase = "scheduler_dispatch";
       await bridge.dispatchDue();
+      lastSchedulerPassAt = bridge.nowIso();
     };
     const pass = runScheduler().catch((error) => {
       // Keep the daemon alive; the durable event/claim/outbox state remains

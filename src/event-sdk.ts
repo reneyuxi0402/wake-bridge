@@ -73,7 +73,7 @@ export function validateWakeEventInput(raw: WakeEventInput, now = new Date()): W
   return {
     schema_version: EVENT_CONTRACT_VERSION,
     type: raw.type,
-    occurred_at: raw.occurred_at ? absoluteTimestamp(raw.occurred_at, "occurred_at") : now.toISOString(),
+    occurred_at: raw.occurred_at === undefined ? now.toISOString() : absoluteTimestamp(raw.occurred_at, "occurred_at"),
     dedupe_key: raw.dedupe_key,
     coalesce_key: raw.coalesce_key ?? null,
     priority_hint: raw.priority_hint ?? null,

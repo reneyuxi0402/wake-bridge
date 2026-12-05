@@ -1,6 +1,6 @@
 # Operator status and dead-letter recovery
 
-状态：introduced in `wake-bridge@0.9.0-preview.3`; current contract `0.9.0-preview.22`，实际发行以同 tag 门禁与产物为准。
+状态：introduced in `wake-bridge@0.9.0-preview.3`; current contract `0.9.0-preview.23`，实际发行以同 tag 门禁与产物为准。
 
 这组命令面向单 Agent Space 的 operator，不属于第三方 SDK，也不进入 agent MCP。它只补运行态定位与永久投递失败的受控
 恢复，不替 agent 判断来源工作是否仍需处理。
@@ -85,8 +85,10 @@ Agent MCP 和 owner HTTP 都需显式严格 boolean `force:true` 才能强制删
 本地 warning 的 `internal_error` 另带固定白名单 `error_type`（如 `TypeError` 或 `Error`，无法识别时为 `unknown`），
 不读取任意异常的 `name`、message 或 stack；HTTP 响应不增加此字段。类型只辅助定位，不证明具体根因。
 既有 SDK 契约校验继续保留其 status/code 和可操作提示；维护 adapter 时，不能把 credential、任意 provider 响应或私有正文装进契约错误。
-这不是日志聚合或调度健康心跳。`/health` 可达只证明 HTTP 服务存活，不证明调度 pass 成功；查看 warning 与现有 queue/source/host status，
-不要因服务进程还在就把故障认作成功投递。
+鉴权后的 `GET /health` 返回 daemon 的 `package_version`，可与 MCP 初始化回执的 `serverInfo.version` 对照；重启 daemon 不会更新已经打开的 stdio MCP。
+`scheduler.last_completed_at` 是本进程最近一次后台 tick 和 dispatch 均正常返回的时间，重启后首轮成功前为 null；
+`scheduler.interval_ms=0` 表示关闭后台调度。HTTP 请求、手动 tick、失败或仍在途的 pass 都不会刷新它。
+它能让外部监控区分“服务能连上”和“调度仍在推进”，不能证明某条消息已送达。
 
 ## 列表读取
 
@@ -210,8 +212,15 @@ needs-attention 摘要；agent 可用 `attention_wake_health` 查看 accepted �
 支持 session activity 的 Host Adapter 可用当前 generation 的一次性 delivery nonce 回报 `host_attested`。这会将 batch 收尾为
 `seen` 并解除 `ack_timeout`，但不会生成 `agent_seen`、`agent_consumed` 或 `agent_acted`。
 因此，host-attested `seen` 的旧 `ack_timeout` 虽已解除，读取时仍可能显示 `agent_ack.pending / overdue`；这只表示缺少真实 agent 确认。
-Core 的确认超时扫描仍只将 `dispatched` 转成 `needs_attention`，不会为这类 `seen` 诊断生成新的 core incident 或主动提醒，
-也不会自动重投或让 adapter 代 ack。仍须核对实际注入与 agent 是否读到，再由 agent 自己确认。
+Core 的确认超时扫描仍只将 `dispatched` 转成 `needs_attention`。对 host-attested `seen`，若当前 accepted attempt 已超时、
+尚无 `agent_seen` 且仍有未完成（或缺失）的 claim，operator status 的 `queue.overdue_agent_acks` 会列出该批，
+并使 `health=needs_attention`、`ok=false`（CLI exit 2）；这是只读诊断，不修改 batch 状态或回执。
+列表最多返回最早的 100 批，`queue.overdue_agent_ack_count` 是未截断总数。未配置 incident channel 时，自动扫描不查询这类批次；
+配置后每轮仅处理最多 100 个尚无已发 incident、且本身不是 incident 的候选。
+启用上述 incident channel 后，扫描还会为它创建去重的 `agent_ack_timeout` incident，包括 inactivity watch 的批次；
+incident 自身仍可在 status 中可见，但不会递归产生 incident。重复扫描不重复创建同一批的告警。
+真实 agent 迟到 ack（幂等），或所有 claim 已完成后，该批不再列入诊断；已发出的 incident 不会被当成 agent 的确认。
+不会自动重投或让 adapter 代 ack。仍须核对实际注入与 agent 是否读到，再由 agent 自己确认。
 
 ## Dead-letter retry
 

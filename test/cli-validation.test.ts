@@ -17,6 +17,18 @@ function run(directory: string, args: string[]) {
 }
 
 describe("CLI argument validation before side effects", () => {
+  it("does not silently schedule to a new database in the working directory", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "wake-schedule-target-"));
+    try {
+      const args = ["claim-schedule", "--resource", "wake://test", "--eligible-after", "2027-01-01T00:00:00Z"];
+      const missing = spawnSync(process.execPath, [...CLI, ...args], { cwd, env: cleanEnv, encoding: "utf8" });
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain("requires an explicit target");
+      expect(readdirSync(cwd)).toEqual([]);
+      expect(run(cwd, args).status).toBe(0);
+      expect(existsSync(join(cwd, "configured.sqlite"))).toBe(true);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
   it.each([
     ["events", "--confg", "private.json"],
     ["events", "--__proto__", "ignored"],

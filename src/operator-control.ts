@@ -51,6 +51,8 @@ export interface OperatorStatus {
     failed_attempts_by_class: Record<string, number>;
     dead_letters: OperatorBatchIssue[];
     needs_attention: OperatorBatchIssue[];
+    overdue_agent_acks: Array<{ batch_id: string; attention_channel: string; accepted_at: string }>;
+    overdue_agent_ack_count: number;
   };
   hosts: {
     endpoints: { total: number; live: number; expired: number };
@@ -225,7 +227,8 @@ export function operatorStatus(
     else sourceCounts.other += 1;
   }
 
-  const attentionRequired = counts.dead_letter > 0 || counts.needs_attention > 0
+  const overdueAgentAcks = bridge.listOverdueAgentAcks();
+  const attentionRequired = overdueAgentAcks.total > 0 || counts.dead_letter > 0 || counts.needs_attention > 0
     || expiredDispatchLeases > 0 || sourceCounts.needs_attention > 0;
   const degraded = counts.waiting_for_endpoint > 0 || counts.retry_wait > 0
     || sourceCounts.backoff > 0 || channels.some((channel) => !channel.live);
@@ -281,6 +284,8 @@ export function operatorStatus(
       failed_attempts_by_class: failureClasses,
       dead_letters: issues.filter((issue) => issue.state === "dead_letter"),
       needs_attention: issues.filter((issue) => issue.state === "needs_attention"),
+      overdue_agent_acks: overdueAgentAcks.items,
+      overdue_agent_ack_count: overdueAgentAcks.total,
     },
     hosts: {
       endpoints: { total: endpoints.length, live: liveEndpoints, expired: endpoints.length - liveEndpoints },

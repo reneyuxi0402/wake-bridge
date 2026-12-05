@@ -365,14 +365,22 @@ describe("out-of-process local Host Adapter protocol", () => {
       attempt_id: "attempt_fixture",
       delivery_nonce: "delivery-nonce-0123456789abcdef0123456789",
     } satisfies TransportContext;
-    const result = async (status: number) => new LocalHttpHostAdapter(manifest(), {
-      fetch: (async () => new Response("provider secret must not be read", { status })) as typeof fetch,
+    const result = async (status: number, retryAfter?: string, outcome?: string) => new LocalHttpHostAdapter(manifest(), {
+      fetch: (async () => new Response(status === 204 ? null : "provider secret must not be read", { status,
+        headers: { ...(retryAfter === undefined ? {} : { "Retry-After": retryAfter }), ...(outcome ? { "WakeBridge-Outcome": outcome } : {}) },
+      })) as typeof fetch,
     }).dispatch(context);
 
     await expect(result(425)).resolves.toMatchObject({ accepted: false, retryable: true, error_class: "host_temporarily_unavailable" });
     await expect(result(503)).resolves.toMatchObject({ accepted: false, retryable: true, error_class: "host_temporarily_unavailable" });
     await expect(result(400)).resolves.toMatchObject({ accepted: false, retryable: false, error_class: "host_rejected" });
     expect(JSON.stringify(await result(400))).not.toContain("provider secret");
+    expect((await result(503, "12")).retry_after_ms).toBe(12_000);
+    expect((await result(429, "999999")).retry_after_ms).toBe(86_400_000);
+    expect((await result(503, "-2")).retry_after_ms).toBeUndefined();
+    expect((await result(400, "12")).retry_after_ms).toBeUndefined();
+    await expect(result(204, undefined, "not-injected")).resolves.toMatchObject({ accepted: false, retryable: false, error_class: "host_not_injected" });
+    expect((await result(204)).error_class).toBe("host_rejected");
   });
 
   it("retries an aborted request with a new attempt id and no fabricated acceptance", async () => {

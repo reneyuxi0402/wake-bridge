@@ -38,7 +38,7 @@ export function validateSourceManifest(manifest: SourceAdapterManifest): SourceA
   if (!["none", "marks_read", "consumes", "unknown"].includes(manifest.read_side_effects)) {
     throw new WakeBridgeSdkError("source adapter must declare read_side_effects", "invalid_source_manifest", 400);
   }
-  if (!["none", "connector", "wake_bridge_process"].includes(manifest.credential_custody)) {
+  if (!["none", "connector", "host_session", "wake_bridge_process"].includes(manifest.credential_custody)) {
     throw new WakeBridgeSdkError("source adapter must declare credential_custody", "invalid_source_manifest", 400);
   }
   if (!["none", "read_only", "broad", "unknown"].includes(manifest.upstream_credential_breadth)) {
@@ -48,6 +48,9 @@ export function validateSourceManifest(manifest: SourceAdapterManifest): SourceA
   const capabilities = boundedStrings(manifest.connector_capabilities, "connector capabilities", { required: true });
   if (manifest.credential_custody === "none" && (manifest.upstream_credential_breadth !== "none" || scopes.length > 0)) {
     throw new WakeBridgeSdkError("credential-free source has an upstream credential", "invalid_source_manifest", 400);
+  }
+  if (manifest.credential_custody === "host_session" && manifest.upstream_credential_breadth === "none") {
+    throw new WakeBridgeSdkError("host session source must declare its upstream authorization breadth", "invalid_source_manifest", 400);
   }
   if (manifest.upstream_credential_breadth === "none" && scopes.length > 0) {
     throw new WakeBridgeSdkError("credential-free upstream has credential scopes", "invalid_source_manifest", 400);

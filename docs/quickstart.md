@@ -1,6 +1,6 @@
 # First Wake Quickstart
 
-状态：本指南对应 `wake-bridge@0.9.0-preview.22`；发行须通过同 tag 门禁，安装以实际可下载版本为准，见 [验证口径](verification.md)。
+状态：本指南对应 `wake-bridge@0.9.0-preview.23`；发行须通过同 tag 门禁，安装以实际可下载版本为准，见 [验证口径](verification.md)。
 
 这条路径从全新安装走到第一条可审计 wake。先选择与你的宿主匹配的接入路径，再安装和验收。
 
@@ -25,7 +25,7 @@
 
 ## 1. 安装并创建 Agent Space
 
-`0.9.0-preview.22` 支持 macOS arm64/x64，以及带 systemd user service 的 Linux x64；需要 Node.js 20+ 和带 JSON1 的 SQLite CLI
+`0.9.0-preview.23` 支持 macOS arm64/x64，以及带 systemd user service 的 Linux x64；需要 Node.js 20+ 和带 JSON1 的 SQLite CLI
 3.35+（还需支持 `RETURNING`）。Linux 实机验证环境为 Ubuntu 22.04 LTS x64，Ubuntu 24.04 x64 当前只有 CI 证据；其他 Linux 环境先按
 [Linux VPS runbook](operations/linux-vps.md) 执行 preflight 与本机 canary：
 
@@ -125,7 +125,12 @@ wakebridge mcp --config /absolute/private/path/wakebridge/my-agent/wakebridge.co
 
 agent 可以用 `attention_schedule` 为未来的自己建立 durable self-commitment。`eligible_after` 必须是带 `Z` 或数字 offset 的绝对 RFC3339 时间，`resource` 应指向未来醒来后可重新读取的权威位置；重复提交应复用稳定的 `idempotency_key`。若目标 channel 当前没有 live binding，调度仍会成功，但结果带
 `warnings: [{"code":"no_current_binding", ...}]`；这是当前状态提示，不表示 endpoint 在到期前一定不会上线。self-commitment 的
-`note` 会作为有界、owner-authored handoff 随 wake claim reference 返回；外部 source claim 不复制正文或任意 note。
+`note` 是自己留给下一轮的交接文字（最多 500 个 Unicode 码点）；外部 source claim 不复制正文或任意 note。
+MCP 不推断当前聊天对应的频道；宿主知道目标时请显式传 `attention_channel`，否则走 `default`。
+若回执为 `duplicate_finalized_claim`，旧预约已结束，本次不会重新唤醒；确实要新约时使用新 key。
+硬时点可以设置 `defer_while_presence:false` 不为用户在场让位；这不绕过其他投递条件，也不保证准点开跑。
+CLI 的 `claim-schedule` 必须明确给出 `--config`、`--db` 或相应环境变量，不会把预约静默写进工作目录。
+daemon 与 MCP 想共用确认时限，应在共用的实例配置设置 `ack_timeout_ms`，避免只在某个启动脚本设置覆盖变量。
 
 可信 Host Adapter 观察到绑定 session 中真实用户消息被接受时，可以调用 `renewPresence()`。默认 policy 会在 presence lease 有效期内延后普通后台 claim，租约到期后自动重新进入调度；进程存活、窗口 focus、模型输出或 Wake 自己都不能冒充用户在场。
 

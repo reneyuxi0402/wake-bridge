@@ -33,7 +33,7 @@ export const OPEN_BATCH_STATES: BatchState[] = ["pending", "waiting_for_endpoint
 export type AttemptState = "leased" | "accepted" | "failed" | "expired";
 export type ReceiptStage = "transport_accepted" | "host_attested" | "agent_completed" | "agent_seen" | "agent_consumed" | "agent_acted";
 export type SourceReadSideEffects = "none" | "marks_read" | "consumes" | "unknown";
-export type SourceCredentialCustody = "none" | "connector" | "wake_bridge_process";
+export type SourceCredentialCustody = "none" | "connector" | "host_session" | "wake_bridge_process";
 export type SourceUpstreamCredentialBreadth = "none" | "read_only" | "broad" | "unknown";
 export type SourceCursor = JsonValue | null;
 
@@ -127,6 +127,7 @@ export interface SourceConnectorConfig {
   token_env: string;
   enabled?: boolean;
   poll_interval_ms?: number;
+  timeout_ms?: number;
   max_backoff_ms?: number;
   limit?: number;
   max_pages_per_cycle?: number;

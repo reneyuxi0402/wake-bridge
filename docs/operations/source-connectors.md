@@ -90,6 +90,7 @@ Event 不得携带 provider credential、完整邮件/消息正文或任意模�
       "token_env": "WAKEBRIDGE_SOURCE_EXAMPLE_TOKEN",
       "enabled": false,
       "poll_interval_ms": 60000,
+      "timeout_ms": 15000,
       "max_backoff_ms": 900000,
       "limit": 100,
       "max_pages_per_cycle": 4
@@ -99,6 +100,12 @@ Event 不得携带 provider credential、完整邮件/消息正文或任意模�
 ```
 
 Daemon 用 `WAKEBRIDGE_SOURCE_CONNECTORS_FILE=/absolute/path/sources.json` 读取它。`base_url` 必须是无 path/query/credential 的 loopback HTTP origin。Connector token 只放在 daemon 的 mode-600 env 文件或等价 secret store，不放命令行、配置 JSON、数据库或日志。
+
+`timeout_ms` 按 source 设置每次 connector HTTP 请求的超时预算（manifest、bootstrap、poll 等共用），默认 15000ms，范围 1–86400000 的整数；不是整轮扫描的总时限。长扫描可显式提高这个值。`max_backoff_ms` 同样按 source 设置，默认 900000ms；超时仍按已有指数退避重试，enable/disable 不清空失败计数，成功轮询才清零。
+
+这只放宽 daemon → connector 的请求预算，不改变 MCP → daemon 管理客户端的固定 20 秒预算。后台自动轮询不经过该管理客户端；verify 和 enable 会读取 manifest，bootstrap/rebind 会顺序读取 manifest、调用 bootstrap、再读取 manifest 验证，disable 还会等待在途轮询结束，因此管理调用也可能超过 20 秒。管理侧超时（`source_control_unavailable`）不证明 daemon 已取消操作或操作失败，结果应视为未知，不要直接重试有副作用的 bootstrap/rebind。先通过 `attention_source_status` 或 owner-authenticated `GET /v1/sources` 核对 enabled、checkpoint revision 和身份绑定；需要重新验证或管理较慢 connector 时，可直接调用 daemon 的 owner HTTP API，并由调用者设置足够的整次管理请求预算。提高 source `timeout_ms` 不等于保证 MCP 管理调用端到端成功。
+
+借用宿主已登录浏览器等授权会话的 connector 应声明 `credential_custody: "host_session"`：凭据由宿主保管，connector 仅经宿主接口使用会话，Wake Bridge 不接收这些凭据。这不是无凭据模式，必须如实声明授权的 `upstream_credential_breadth`（`read_only | broad | unknown`）及已知 scopes；不要因 connector 只暴露读取能力就把宿主完整会话写成 read-only。该声明不改变身份绑定、read-side-effect 或进程内 broad credential 的现有约束，也不构成访问宿主会话的授权。
 
 `enabled` 是尚无持久控制记录时的文件初值，不是每次启动都覆盖当前控制的开关。Loader 只把显式 `false` 视为停用，
 字段省略会默认启用；首次接入请像示例一样明确写 `false`。一旦 owning agent/operator 通过 enable/disable API 设置过该 source，

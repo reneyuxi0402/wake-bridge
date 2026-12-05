@@ -91,7 +91,7 @@ export interface ScheduleClaimInput {
 }
 
 export interface ScheduleClaimWarning {
-  code: "no_current_binding";
+  code: "no_current_binding" | "duplicate_finalized_claim";
   attention_channel: string;
 }
 
@@ -608,7 +608,7 @@ export class WakeBridge {
 
   /** Create one policy-routed, deduplicated operator incident when explicitly configured. */
   reportCoreIncident(input: {
-    kind: "ack_timeout" | "source_needs_attention";
+    kind: "ack_timeout" | "agent_ack_timeout" | "source_needs_attention";
     identity: Record<string, JsonValue>;
     resource: ResourceRef;
   }): EmitResult | null {
@@ -618,7 +618,8 @@ export class WakeBridge {
     return this.emitEvent("wakebridge.core", {
       type: "core.incident",
       occurred_at: this.nowIso(),
-      dedupe_key: `incident:${fingerprint}`,
+      dedupe_key: input.kind === "agent_ack_timeout"
+        ? `incident:agent_ack_timeout:${input.identity.batch_id}` : `incident:${fingerprint}`,
       coalesce_key: `incident:${input.kind}`,
       priority_hint: "high",
       attention_channel_hint: channel,
@@ -632,6 +633,33 @@ export class WakeBridge {
   registerTransport(transport: WakeTransport): void {
     if (!transport?.kind) throw new BridgeError("transport.kind is required", "invalid_transport", 400);
     this.transports.set(transport.kind, transport);
+  }
+
+  /** Read-only diagnosis: host injection is not proof that the agent read it. */
+  listOverdueAgentAcks(incidentCandidates = false): {
+    total: number; items: Array<{ batch_id: string; attention_channel: string; accepted_at: string }>;
+  } {
+    const cutoff = addMs(this.nowIso(), -this.config.ack_timeout_ms!);
+    const rows = this.db.query<{ batch_id: string; attention_channel: string; accepted_at: string; total: number }>(`
+      SELECT b.id AS batch_id, b.attention_channel, a.finished_at AS accepted_at, ${incidentCandidates ? "0" : "COUNT(*) OVER ()"} AS total
+      FROM batches b JOIN outbox_attempts a ON a.batch_id=b.id
+      WHERE b.instance_id=${sqlValue(this.config.instance_id)} AND b.state='seen'
+        AND a.attempt_no=b.attempt AND a.state='accepted' AND a.binding_generation=b.binding_generation
+        AND a.finished_at IS NOT NULL AND a.finished_at<=${sqlValue(cutoff)}
+        AND EXISTS (SELECT 1 FROM delivery_correlations dc WHERE dc.attempt_id=a.id AND dc.batch_id=b.id
+          AND dc.state='consumed' AND dc.endpoint_id=a.endpoint_id AND dc.binding_generation=a.binding_generation
+          AND dc.transport_kind=a.transport_kind)
+        AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.batch_id=b.id AND r.stage='agent_seen')
+        AND EXISTS (SELECT 1 FROM json_each(b.claim_ids_json) j LEFT JOIN claims c ON c.id=j.value
+          WHERE c.id IS NULL OR c.state NOT IN (${FINALIZED_CLAIM_STATES.map(sqlValue).join(",")}))
+        ${incidentCandidates ? `AND NOT EXISTS (SELECT 1 FROM json_each(b.event_ids_json) j JOIN events e ON e.id=j.value
+          WHERE e.source='wakebridge.core' AND e.type='core.incident')
+        AND NOT EXISTS (SELECT 1 FROM events e WHERE e.instance_id=b.instance_id AND e.source='wakebridge.core'
+          AND e.dedupe_key='incident:agent_ack_timeout:' || b.id)` : ""}
+      ORDER BY a.finished_at ASC, b.id ASC LIMIT 100;
+    `);
+    return { total: incidentCandidates ? rows.length : Number(rows[0]?.total ?? 0),
+      items: rows.map(({ total: _total, ...item }) => item) };
   }
 
   unregisterTransport(kind: string, expected?: WakeTransport): void {
@@ -997,7 +1025,7 @@ export class WakeBridge {
         throw new BridgeError("self commitment event has no claim", "storage_corrupt", 500);
       }
       this.assertChannelNotDeleted(claim.attention_channel);
-      return { event, claim, duplicate: true, warnings: this.scheduleWarnings(claim.attention_channel) };
+      return { event, claim, duplicate: true, warnings: this.scheduleWarnings(claim.attention_channel, claim) };
     }
     const now = this.nowIso();
     const eventId = `evt_${sha256(`schedule:${this.config.instance_id}:${key}`).slice(0, 32)}`;
@@ -1021,7 +1049,7 @@ export class WakeBridge {
         if (duplicateEvent) {
           const event = this.getEvent(String(duplicateEvent.id))!;
           const claim = this.findClaimByEventId(event.id);
-          if (claim) return { event, claim, duplicate: true, warnings: this.scheduleWarnings(claim.attention_channel) };
+          if (claim) return { event, claim, duplicate: true, warnings: this.scheduleWarnings(claim.attention_channel, claim) };
         }
       }
       throw error;
@@ -1029,7 +1057,10 @@ export class WakeBridge {
     return { event: this.getEvent(eventId)!, claim: this.getClaim(claimId)!, duplicate: false, warnings: this.scheduleWarnings(channel) };
   }
 
-  private scheduleWarnings(channel: string): ScheduleClaimWarning[] {
+  private scheduleWarnings(channel: string, duplicate?: AttentionClaim): ScheduleClaimWarning[] {
+    if (duplicate && FINALIZED_CLAIM_STATES.includes(duplicate.state)) {
+      return [{ code: "duplicate_finalized_claim", attention_channel: channel }];
+    }
     return this.resolveBinding(channel, this.nowIso()) ? [] : [{ code: "no_current_binding", attention_channel: channel }];
   }
 
@@ -1196,7 +1227,15 @@ export class WakeBridge {
 
   registerEndpoint(registration: EndpointRegistration): Endpoint {
     const write = this.endpointRegistrationWrite(registration);
-    this.db.transaction([write.statement]);
+    // Unlike an atomic host-session open, this legacy registration doesn't rebind
+    // the channels. Invalidate their clock before overwriting its provenance.
+    this.db.transaction([`UPDATE activity_watches SET endpoint_id=NULL, binding_generation=NULL, epoch=epoch+1,
+      armed_at=NULL, last_nonwake_activity_at=NULL, activity_lease_expires_at=NULL, fired_epoch=NULL,
+      sequence=0, last_triggered_at=NULL, next_due_at=NULL, updated_at=${sqlValue(write.now)}
+      WHERE instance_id=${sqlValue(this.config.instance_id)} AND endpoint_id=${sqlValue(write.endpointId)}
+        AND EXISTS (SELECT 1 FROM endpoints e WHERE e.instance_id=${sqlValue(this.config.instance_id)} AND e.id=${sqlValue(write.endpointId)}
+          AND (e.host_kind<>${sqlValue(registration.host_kind)} OR e.session_ref<>${sqlValue(registration.session_ref)}
+            OR COALESCE(json_extract(e.capabilities_json, '$.session_activity_observable'), 0)<>${registration.capabilities?.session_activity_observable === true ? 1 : 0}));`, write.statement]);
     const row = this.db.query<DbRow>(`SELECT * FROM endpoints WHERE id=${sqlValue(write.endpointId)};`)[0];
     return this.endpointFromRow(row, true, write.token);
   }
@@ -1247,8 +1286,22 @@ export class WakeBridge {
         WHEN EXISTS(SELECT 1 FROM bindings WHERE instance_id=${sqlValue(this.config.instance_id)} AND endpoint_id=${sqlValue(write.endpointId)} AND attention_channel NOT IN (${channelsSql})) THEN 'host_session_channels_required'
         WHEN NOT (${cas}) THEN 'stale_generation' ELSE 'ok' END;`,
       this.channelRegistrationSql(attentionChannels, write.now, guard),
+      // Snapshot continuity before registration overwrites the endpoint identity.
+      // A matching id alone is insufficient: callers may reuse it for a new session.
+      `CREATE TEMP TABLE continuing_activity_watches AS
+        SELECT w.attention_channel FROM activity_watches w
+        JOIN bindings b ON b.instance_id=w.instance_id AND b.attention_channel=w.attention_channel
+        JOIN endpoints e ON e.instance_id=b.instance_id AND e.id=b.endpoint_id
+        WHERE w.instance_id=${sqlValue(this.config.instance_id)} AND w.attention_channel IN (${channelsSql})
+          AND w.endpoint_id=b.endpoint_id AND w.binding_generation=b.generation
+          AND w.enabled=1 AND w.last_nonwake_activity_at IS NOT NULL
+          AND e.id=${sqlValue(write.endpointId)} AND e.host_kind=${sqlValue(registration.host_kind)}
+          AND e.session_ref=${sqlValue(registration.session_ref)}
+          AND json_extract(e.capabilities_json, '$.session_activity_observable')=1
+          AND ${registration.capabilities?.session_activity_observable === true ? "1" : "0"} AND ${guard};`,
       write.statement,
-      ...attentionChannels.flatMap((channel, index) => this.bindingTakeoverStatements(channel, write.endpointId, expected[index] + 1, write.now, guard)),
+      ...attentionChannels.flatMap((channel, index) => this.bindingTakeoverStatements(channel, write.endpointId, expected[index] + 1, write.now, guard,
+        `attention_channel IN (SELECT attention_channel FROM continuing_activity_watches)`)),
       `SELECT g.status, e.*, (SELECT json_group_array(json_object('instance_id', instance_id, 'attention_channel', attention_channel, 'endpoint_id', endpoint_id, 'generation', generation, 'bound_at', bound_at)) FROM bindings WHERE instance_id=${sqlValue(this.config.instance_id)} AND attention_channel IN (${channelsSql})) AS bindings_json
         FROM host_session_guard g LEFT JOIN endpoints e ON e.id=${sqlValue(write.endpointId)} AND e.instance_id=${sqlValue(this.config.instance_id)};`,
       "COMMIT;",
@@ -1364,13 +1417,14 @@ export class WakeBridge {
     return this.getBinding(channel)!;
   }
 
-  private bindingTakeoverStatements(channel: string, endpointId: string, generation: number, now: string, condition = "1"): string[] {
+  private bindingTakeoverStatements(channel: string, endpointId: string, generation: number, now: string, condition = "1", preserveActivity = "0"): string[] {
     return [
       `INSERT INTO bindings(instance_id, attention_channel, endpoint_id, generation, bound_at)
        SELECT ${sqlValue(this.config.instance_id)}, ${sqlValue(channel)}, ${sqlValue(endpointId)}, ${generation}, ${sqlValue(now)} WHERE ${condition}
        ON CONFLICT(instance_id, attention_channel) DO UPDATE SET endpoint_id=excluded.endpoint_id, generation=excluded.generation, bound_at=excluded.bound_at;`,
       `DELETE FROM presence_leases WHERE instance_id=${sqlValue(this.config.instance_id)} AND attention_channel=${sqlValue(channel)} AND ${condition};`,
-      `UPDATE activity_watches SET endpoint_id=NULL, binding_generation=NULL, epoch=epoch+1, armed_at=NULL, last_nonwake_activity_at=NULL, activity_lease_expires_at=NULL, fired_epoch=NULL, sequence=0, last_triggered_at=NULL, next_due_at=NULL, updated_at=${sqlValue(now)} WHERE instance_id=${sqlValue(this.config.instance_id)} AND attention_channel=${sqlValue(channel)} AND ${condition};`,
+      `UPDATE activity_watches SET endpoint_id=${sqlValue(endpointId)}, binding_generation=${generation}, activity_lease_expires_at=NULL, updated_at=${sqlValue(now)} WHERE instance_id=${sqlValue(this.config.instance_id)} AND attention_channel=${sqlValue(channel)} AND ${condition} AND (${preserveActivity});`,
+      `UPDATE activity_watches SET endpoint_id=NULL, binding_generation=NULL, epoch=epoch+1, armed_at=NULL, last_nonwake_activity_at=NULL, activity_lease_expires_at=NULL, fired_epoch=NULL, sequence=0, last_triggered_at=NULL, next_due_at=NULL, updated_at=${sqlValue(now)} WHERE instance_id=${sqlValue(this.config.instance_id)} AND attention_channel=${sqlValue(channel)} AND ${condition} AND NOT (${preserveActivity});`,
       `UPDATE delivery_correlations SET state='discarded' WHERE state='outstanding' AND batch_id IN (SELECT id FROM batches WHERE instance_id=${sqlValue(this.config.instance_id)} AND attention_channel=${sqlValue(channel)}) AND ${condition};`,
       `UPDATE batches SET state='pending', binding_generation=NULL, updated_at=${sqlValue(now)}, last_error=NULL WHERE instance_id=${sqlValue(this.config.instance_id)} AND attention_channel=${sqlValue(channel)} AND state='waiting_for_endpoint' AND ${condition};`,
     ];
@@ -1743,6 +1797,14 @@ export class WakeBridge {
       `INSERT INTO batch_transitions(batch_id, from_state, to_state, reason, at)
        SELECT ${sqlValue(batch.id)}, ${sqlValue(batch.state)}, 'cancelled', 'all_claims_finalized_reconciled', ${sqlValue(now)} WHERE changes()>0;`,
     ]));
+    for (const row of this.config.incident_attention_channel ? this.listOverdueAgentAcks(true).items : []) {
+      try {
+        this.reportCoreIncident({
+          kind: "agent_ack_timeout", identity: { batch_id: row.batch_id },
+          resource: { uri: `wakebridge://batches/${encodeURIComponent(row.batch_id)}` },
+        });
+      } catch { /* Optional projection must not interrupt delivery. */ }
+    }
     for (const row of timedOut) {
       const batch = this.getBatch(String(row.id));
       if (!batch || batch.state !== "needs_attention" || batch.last_error !== "ack_timeout") continue;

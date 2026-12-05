@@ -10,6 +10,8 @@ import { startDaemon } from "../src/daemon.js";
 import { SourceControlStore } from "../src/source-adapter.js";
 import {
   loadSourceConnectorFile,
+  bootstrapSourceConnector,
+  HttpPullSourceAdapter,
   SourceSupervisor,
   validateSourceConnectorConfig,
 } from "../src/source-connector.js";
@@ -107,6 +109,45 @@ async function fixtureConnector(token: string): Promise<{
 
 describe("owner-controlled source connector", () => {
   const adminToken = "admin-token-0123456789abcdef0123456789";
+
+  it("uses the source timeout for manifest, bootstrap and poll, including borrowed host sessions", async () => {
+    const raw = { id: "fixture", base_url: "http://127.0.0.1:4391", token_env: "FIXTURE_TOKEN", timeout_ms: 45_000 };
+    expect(validateSourceConnectorConfig({ ...raw, timeout_ms: undefined }).timeout_ms).toBe(15_000);
+    for (const timeout_ms of [0, -1, 1.5, 86_400_001]) {
+      expect(() => validateSourceConnectorConfig({ ...raw, timeout_ms })).toThrow(/timeout_ms/u);
+    }
+    const manifest = {
+      contract_version: 1, id: "fixture", version: "1", subject_ref: "fixture:owner",
+      binding_fingerprint: `sha256:${"1".repeat(64)}`, read_side_effects: "none",
+      credential_custody: "host_session", upstream_credential_breadth: "broad",
+      upstream_credential_scopes: [], connector_capabilities: ["events.read"],
+    };
+    const paths: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      const path = new URL(String(input)).pathname;
+      paths.push(path);
+      return Response.json(path === "/v1/manifest" ? manifest : path === "/v1/bootstrap" ? { cursor: {} } : { events: [], next_cursor: {}, has_more: false });
+    };
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const bridge = new WakeBridge({ instance_id: "source-timeout", owner_id: "owner", db_path: temporary("bridge.sqlite") });
+    try {
+      const environment = { FIXTURE_TOKEN: "fixture-token" };
+      await bootstrapSourceConnector(bridge, raw, "from-now", environment, fetcher, manifest);
+      const adapter = await HttpPullSourceAdapter.connect(validateSourceConnectorConfig(raw), environment, fetcher);
+      await adapter.poll({ cursor: {}, limit: 10 });
+      expect(paths).toEqual(["/v1/manifest", "/v1/bootstrap", "/v1/manifest", "/v1/poll"]);
+      expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([45_000, 45_000, 45_000, 45_000]);
+    } finally { timeout.mockRestore(); bridge.close(); }
+  });
+
+  it("aborts a stalled request at the configured source timeout", async () => {
+    const config = validateSourceConnectorConfig({ id: "fixture", base_url: "http://127.0.0.1:4391", token_env: "FIXTURE_TOKEN", timeout_ms: 5 });
+    const fetcher: typeof fetch = async (_input, init) => new Promise((_resolve, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), { once: true });
+    });
+    await expect(HttpPullSourceAdapter.connect(config, { FIXTURE_TOKEN: "fixture-token" }, fetcher)).rejects.toMatchObject({ code: "source_connector_unavailable" });
+  });
 
   it("retains the exact BridgeError class at the supervisor boundary", async () => {
     const bridge = new WakeBridge({ instance_id: "source-error-class", owner_id: "owner", db_path: temporary("bridge.sqlite") });

@@ -47,6 +47,7 @@ export function validateSourceConnectorConfig(value: SourceConnectorConfig): Req
     token_env: value.token_env,
     enabled: value.enabled !== false,
     poll_interval_ms: integer(value.poll_interval_ms, 60_000, 1_000, 86_400_000, "poll_interval_ms"),
+    timeout_ms: integer(value.timeout_ms, 15_000, 1, 86_400_000, "timeout_ms"),
     max_backoff_ms: integer(value.max_backoff_ms, 900_000, 1_000, 86_400_000, "max_backoff_ms"),
     limit: integer(value.limit, 100, 1, 1000, "limit"),
     max_pages_per_cycle: integer(value.max_pages_per_cycle, 4, 1, 100, "max_pages_per_cycle"),
@@ -82,7 +83,7 @@ async function connectorJson(fetcher: Fetch, config: Required<SourceConnectorCon
       method: body === undefined ? "GET" : "POST",
       headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(config.timeout_ms),
     });
   } catch {
     throw new BridgeError(`source connector ${config.id} is unavailable`, "source_connector_unavailable", 503);
@@ -114,7 +115,7 @@ export class HttpPullSourceAdapter implements PullSourceAdapter {
     if (!manifest || manifest.id !== config.id) {
       throw new BridgeError(`source connector ${config.id} manifest id does not match`, "source_connector_identity_mismatch", 409);
     }
-    if (!["connector", "none"].includes(manifest.credential_custody)) {
+    if (!["connector", "host_session", "none"].includes(manifest.credential_custody)) {
       throw new BridgeError(`source connector ${config.id} reports invalid credential custody`, "source_connector_identity_mismatch", 409);
     }
     return new HttpPullSourceAdapter(manifest, config, environment, fetcher);
